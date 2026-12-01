@@ -131,7 +131,7 @@ T=[];TB=[];O=[];B=[];R=[];draw();subscribe();await load()}
 function drawHeader(){const ks=myTrackers();$("#hdr").hidden=false;$("#nav").hidden=false;
 $("#title").replaceChildren(ks.length>1?h("select",{class:"switch","aria-label":"Choose tracker",onchange:e=>switchTracker(e.target.value)},ks.map(k=>h("option",{value:k,selected:k===tracker},TRACKERS[k]))):h("h1",null,TRACKERS[tracker]));
 $("#who").textContent="Signed in as "+(me.display_name||U(me.username));
-$("#hact").replaceChildren(h("button",{class:"btn ghost",onclick:exportCsv},"Export CSV"),h("button",{class:"btn ghost",onclick:()=>sb.auth.signOut()},"Sign out"));
+$("#hact").replaceChildren(...[canExport()&&h("button",{class:"btn ghost",title:"Download all tracker data as an Excel file",onclick:e=>exportExcel(e.currentTarget)},"Export"),h("button",{class:"btn ghost",onclick:()=>sb.auth.signOut()},"Sign out")].filter(Boolean));
 document.title=TRACKERS[tracker]}
 function draw(){if(!me)return;drawHeader();
 if((view==="referrals"&&tracker!=="sen")||(view==="submitted"&&!seesRefs()))view="obs";
@@ -233,12 +233,160 @@ if(!R.length){w.append(h("p",{class:"mute"},"No referrals have been submitted ye
 R.forEach(r=>w.append(h("div",{class:"card"},h("div",{class:"row"},h("span",{class:"small mute"},"From "+(r.submitted_by||"a colleague")+" · "+fmtWhen(r.created_at)),
 confirmBtn("Delete","Confirm delete",async()=>{if(await guard(sb.from("referrals").delete().eq("id",r.id))){toast("Referral deleted");load()}})),
 h("div",{style:"white-space:pre-wrap;margin-top:8px"},r.comment))));return w}
-// ---------- export ----------
-function csvCell(v){v=v==null?"":String(v);return /[",\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}
-function exportCsv(){const rows=[["Tracker","Type","Date","Teacher","Observer","Class","Topic","Lesson objective as set",...ALL_ITEMS.map(i=>i[1]),"Notes","Follow-up action","Action due","Action done","Removed"]];
-O.concat(B).sort((a,b)=>(a.date||"").localeCompare(b.date||"")).forEach(o=>rows.push([U(tracker),o.type,o.date,tName(o.teacherId),oName(o),o.cls,o.topic,o.objective,...ALL_ITEMS.map(([k])=>(o.ratings||{})[k]?LB[o.ratings[k]]:""),o.notes,o.actionText,o.actionDue,o.actionText?(o.actionDone?"Yes":"No"):"",o.deleted?"Yes":""]));
-const blob=new Blob(["﻿"+rows.map(r=>r.map(csvCell).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8"});
-const a=h("a",{href:URL.createObjectURL(blob),download:tracker+"-observations-"+today()+".csv"});document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)}
+// ---------- export to Excel (JSA and BTU only) ----------
+// Builds a real .xlsx file in the browser (no outside library): one sheet per
+// tracker plus Actions, Teachers, Referrals and a Summary.
+const canExport=()=>!!me&&["jsa","btu"].includes(me.username);
+const XL=(()=>{
+  const esc=s=>String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g,"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  const col=n=>{let s="";n++;while(n>0){const m=(n-1)%26;s=String.fromCharCode(65+m)+s;n=Math.floor((n-1)/26)}return s};
+  // Style ids (see styles.xml below)
+  const S={text:0,head:1,wrap:2,r4:3,r3:4,r2:5,r1:6,date:7,dtime:8,bad:9,good:10,title:11,bold:12,num:13};
+  const styles=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="2"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/><numFmt numFmtId="165" formatCode="dd/mm/yyyy hh:mm"/></numFmts>
+<fonts count="5"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFB3261E"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+<fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF1F4E79"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFE5DCF7"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFD7EFE0"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFDCE8F6"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFF8D9D6"/></patternFill></fill></fills>
+<borders count="2"><border/><border><left style="thin"><color rgb="FFD9D9D9"/></left><right style="thin"><color rgb="FFD9D9D9"/></right><top style="thin"><color rgb="FFD9D9D9"/></top><bottom style="thin"><color rgb="FFD9D9D9"/></bottom></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="14">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="3" borderId="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="4" borderId="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="5" borderId="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="6" borderId="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="1" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>
+<xf numFmtId="165" fontId="0" fillId="0" borderId="1" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>
+<xf numFmtId="0" fontId="0" fillId="4" borderId="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>
+<xf numFmtId="0" fontId="3" fillId="0" borderId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="4" fillId="0" borderId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+  // Excel date serials (local time)
+  const dateSerial=iso=>{if(!iso)return null;const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(iso);if(!m)return null;return (Date.UTC(+m[1],m[2]-1,+m[3])-Date.UTC(1899,11,30))/864e5};
+  const dtSerial=ts=>{const d=new Date(ts);if(isNaN(d))return null;return (Date.UTC(d.getFullYear(),d.getMonth(),d.getDate(),d.getHours(),d.getMinutes())-Date.UTC(1899,11,30))/864e5};
+  // A cell is a plain value or {v, s}
+  function cellXml(c,ref){
+    if(c==null||c==="")return "";
+    let v=c,s=S.text;if(typeof c==="object"){v=c.v;s=c.s??S.text}
+    if(v==null||v==="")return `<c r="${ref}" s="${s}"/>`;
+    if(typeof v==="number")return `<c r="${ref}" s="${s}"><v>${v}</v></c>`;
+    return `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`;
+  }
+  // sheet = {name, cols:[{h, w, s}], rows:[[cells]], pre:[[cells]] (title lines above the table)}
+  function sheetXml(sh){
+    const pre=sh.pre||[],head=pre.length+1,last=head+sh.rows.length;
+    const rowsXml=[];
+    pre.forEach((r,i)=>rowsXml.push(`<row r="${i+1}">${r.map((c,j)=>cellXml(c,col(j)+(i+1))).join("")}</row>`));
+    rowsXml.push(`<row r="${head}" ht="48" customHeight="1">${sh.cols.map((c,j)=>cellXml({v:c.h,s:S.head},col(j)+head)).join("")}</row>`);
+    sh.rows.forEach((r,i)=>{const n=head+1+i;rowsXml.push(`<row r="${n}">${r.map((c,j)=>{const d=sh.cols[j];if(c==null||c==="")c={v:"",s:d&&d.s!=null?d.s:S.text};else if(typeof c!=="object"&&d&&d.s!=null)c={v:c,s:d.s};return cellXml(c,col(j)+n)}).join("")}</row>`)});
+    const lastCol=col(sh.cols.length-1);
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
+<dimension ref="A1:${lastCol}${Math.max(last,head)}"/>
+<sheetViews><sheetView workbookViewId="0"${sh.tab?' tabSelected="1"':''}><pane ySplit="${head}" topLeftCell="A${head+1}" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A${head+1}" sqref="A${head+1}"/></sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="15"/>
+<cols>${sh.cols.map((c,j)=>`<col min="${j+1}" max="${j+1}" width="${c.w||14}" customWidth="1"/>`).join("")}</cols>
+<sheetData>${rowsXml.join("")}</sheetData>
+${sh.rows.length&&!sh.nofilter?`<autoFilter ref="A${head}:${lastCol}${last}"/>`:""}
+<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>
+<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+</worksheet>`;
+  }
+  // ---- minimal ZIP (stored, no compression) ----
+  const crcT=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+  const crc32=b=>{let c=0xFFFFFFFF;for(let i=0;i<b.length;i++)c=crcT[(c^b[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0};
+  function zip(files){
+    const enc=new TextEncoder(),parts=[],central=[];let off=0;
+    const u16=n=>[n&255,(n>>>8)&255],u32=n=>[n&255,(n>>>8)&255,(n>>>16)&255,(n>>>24)&255];
+    for(const [name,text] of files){
+      const nb=enc.encode(name),data=enc.encode(text),crc=crc32(data);
+      const local=new Uint8Array([...u32(0x04034b50),...u16(20),...u16(0x0800),...u16(0),...u16(0),...u16(0x21),...u32(crc),...u32(data.length),...u32(data.length),...u16(nb.length),...u16(0)]);
+      parts.push(local,nb,data);
+      central.push(new Uint8Array([...u32(0x02014b50),...u16(20),...u16(20),...u16(0x0800),...u16(0),...u16(0),...u16(0x21),...u32(crc),...u32(data.length),...u32(data.length),...u16(nb.length),...u16(0),...u16(0),...u16(0),...u16(0),...u32(0),...u32(off)]),nb);
+      off+=local.length+nb.length+data.length;
+    }
+    const cenSize=central.reduce((a,b)=>a+b.length,0);
+    const end=new Uint8Array([...u32(0x06054b50),...u16(0),...u16(0),...u16(files.length),...u16(files.length),...u32(cenSize),...u32(off),...u16(0)]);
+    return new Blob([...parts,...central,end],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+  }
+  function book(sheets){
+    const safe=n=>n.replace(/[\[\]:*?\/\\]/g," ").slice(0,31);
+    const files=[
+      ["[Content_Types].xml",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`],
+      ["_rels/.rels",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+      ["xl/workbook.xml",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${sheets.map((s,i)=>`<sheet name="${esc(safe(s.name))}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join("")}</sheets><definedNames>${sheets.map((s,i)=>s.rows.length&&!s.nofilter?`<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${esc(safe(s.name)).replace(/'/g,"''")}'!$A$${(s.pre||[]).length+1}:$${col(s.cols.length-1)}$${(s.pre||[]).length+1+s.rows.length}</definedName>`:"").join("")}</definedNames></workbook>`],
+      ["xl/_rels/workbook.xml.rels",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+      ["xl/styles.xml",styles],
+      ...sheets.map((s,i)=>[`xl/worksheets/sheet${i+1}.xml`,sheetXml({...s,tab:i===0})])
+    ];
+    return zip(files);
+  }
+  return {S,book,dateSerial,dtSerial};
+})();
+
+async function exportExcel(btn){
+  if(btn)btn.disabled=true;
+  try{
+    const S=XL.S;
+    // Everything this person is allowed to see, across all their trackers
+    const [t,o]=await Promise.all([sb.from("teachers").select("*"),sb.from("observations").select("*")]);
+    if(t.error||o.error)throw (t.error||o.error);
+    let refs=[];if(me.can_view_referrals){const r=await sb.from("referrals").select("*").order("created_at",{ascending:false});if(!r.error)refs=r.data}
+    const teachers=t.data,obs=o.data.map(r=>({...fromObs(r),tracker:r.tracker}));
+    const tn=id=>{const x=teachers.find(z=>z.id===id);return x?x.name:"Unknown teacher"};
+    const ts=id=>{const x=teachers.find(z=>z.id===id);return x?x.subject||"":""};
+    const ks=myTrackers(),now=today();
+    const lvlCell=k=>k?{v:LB[k],s:{4:S.r4,3:S.r3,2:S.r2,1:S.r1}[SC[k]]}:"";
+    const overall=o2=>{const m=avg(o2);if(m==null)return "";const l=LV.find(x=>Math.round(m)===x[2]);return lvlCell(l[0])};
+    const actStatus=o2=>!o2.actionText?"":o2.actionDone?{v:"Done",s:S.good}:o2.actionDue&&o2.actionDue<now?{v:"Overdue",s:S.bad}:"Open";
+    const D=iso=>{const n=XL.dateSerial(iso);return n==null?"":{v:n,s:S.date}};
+    const sheets=[];
+    // Summary
+    const sumRows=ks.map(k=>{const os=obs.filter(x=>x.tracker===k&&!x.deleted);return [TRACKERS[k],os.length,teachers.filter(x=>x.tracker===k&&!x.deleted).length,os.filter(x=>x.actionText&&!x.actionDone).length,os.filter(x=>x.actionText&&!x.actionDone&&x.actionDue&&x.actionDue<now).length]});
+    sheets.push({name:"Summary",nofilter:true,pre:[[{v:"Observation Tracker export",s:S.title}],[{v:"Exported "+new Date().toLocaleString("en-GB",{dateStyle:"long",timeStyle:"short"})+" by "+(me.display_name||U(me.username)),s:S.text}],[{v:"Items in the Bin are included on each sheet, marked \"Yes\" in the In Bin column.",s:S.text}],[]],
+      cols:[{h:"Tracker",w:34},{h:"Observations",w:14,s:S.num},{h:"Teachers",w:12,s:S.num},{h:"Open actions",w:14,s:S.num},{h:"Overdue actions",w:16,s:S.num}],rows:sumRows});
+    // One sheet per tracker
+    ks.forEach(k=>{
+      const rows=obs.filter(x=>x.tracker===k).sort((a,b)=>(b.date||"").localeCompare(a.date||"")).map(x=>{
+        const its=itemsFor(x.type);
+        return [D(x.date),x.type,tn(x.teacherId),ts(x.teacherId),oName(x),x.cls,x.topic,{v:x.objective,s:S.wrap},
+          ...ALL_ITEMS.map(([key])=>its.some(i=>i[0]===key)?lvlCell((x.ratings||{})[key]):""),
+          overall(x),{v:x.notes,s:S.wrap},{v:x.actionText,s:S.wrap},D(x.actionDue),actStatus(x),x.deleted?"Yes":""]});
+      sheets.push({name:U(k)+" observations",rows,cols:[{h:"Date",w:12},{h:"Type",w:18},{h:"Teacher",w:20},{h:"Subject / phase",w:16},{h:"Observer",w:14},{h:"Class",w:10},{h:"Topic",w:18},{h:"Objective as set",w:30},
+        ...ALL_ITEMS.map(([,l])=>({h:l,w:20})),{h:"Overall",w:20},{h:"Notes",w:45},{h:"Follow-up action",w:35},{h:"Action due",w:12},{h:"Action status",w:13},{h:"In Bin",w:8}]});
+    });
+    // Actions across all trackers: overdue, then open, then done
+    const rank=x=>x.actionDone?2:(x.actionDue&&x.actionDue<now?0:1);
+    const acts=obs.filter(x=>x.actionText&&!x.deleted).sort((a,b)=>rank(a)-rank(b)||(a.actionDue||"9999").localeCompare(b.actionDue||"9999"));
+    sheets.push({name:"Actions",rows:acts.map(x=>[U(x.tracker),tn(x.teacherId),{v:x.actionText,s:S.wrap},D(x.actionDue),actStatus(x),x.type,D(x.date),oName(x)]),
+      cols:[{h:"Tracker",w:9},{h:"Teacher",w:20},{h:"Action",w:50},{h:"Due",w:12},{h:"Status",w:11},{h:"From",w:18},{h:"Observation date",w:15},{h:"Recorded by",w:14}]});
+    // Teachers
+    const trows=[];ks.forEach(k=>teachers.filter(x=>x.tracker===k).sort((a,b)=>(a.name||"").localeCompare(b.name||"")).forEach(x=>{
+      const os=obs.filter(y=>y.teacherId===x.id&&!y.deleted).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+      const sc=os.map(avg).filter(v=>v!=null);const m=sc.length?sc.reduce((a,b)=>a+b,0)/sc.length:null;const l=m==null?null:LV.find(z=>Math.round(m)===z[2]);
+      trows.push([U(k),x.name,x.subject||"",os.length,os[0]?D(os[0].date):"",l?lvlCell(l[0]):"",os.filter(y=>y.actionText&&!y.actionDone).length||"",x.deleted?"Yes":""])}));
+    sheets.push({name:"Teachers",rows:trows,cols:[{h:"Tracker",w:9},{h:"Teacher",w:22},{h:"Subject / phase",w:18},{h:"Observations",w:13,s:S.num},{h:"Last observed",w:14},{h:"Average",w:22},{h:"Open actions",w:13,s:S.num},{h:"In Bin",w:8}]});
+    // Referrals (only for staff allowed to see them)
+    if(me.can_view_referrals)sheets.push({name:"SEN referrals",rows:refs.map(r=>[{v:XL.dtSerial(r.created_at),s:S.dtime},r.submitted_by||"",{v:r.comment,s:S.wrap}]),
+      cols:[{h:"Submitted",w:17},{h:"From",w:16},{h:"Referral",w:80}]});
+    const blob=XL.book(sheets);
+    const a=h("a",{href:URL.createObjectURL(blob),download:"observation-tracker-export-"+now+".xlsx"});document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
+    toast("Export downloaded");
+  }catch(e){toast("Couldn't export: "+((e&&e.message)||"try again"))}
+  finally{if(btn)btn.disabled=false}
+}
 
 // ---------- modals ----------
 function closeM(){$("#modal").replaceChildren()}
